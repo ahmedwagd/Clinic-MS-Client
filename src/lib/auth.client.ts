@@ -1,4 +1,5 @@
 "use client";
+
 import axios from "axios";
 import { create } from "zustand";
 
@@ -11,42 +12,62 @@ type Permission = {
   description: string;
   category: string;
 };
+
 type Role = {
   id: string;
   name: string;
   description: string;
   permissions: { permission: Permission }[];
 };
-type User = { id: string; email: string; name: string; role: Role };
+
+type User = {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+};
+
+interface AuthState {
+  user: User | null;
+  accessToken: string | null;
+  refreshToken: string | null;
+  isAuthenticated: boolean;
+
+  setAuth: (user: User, accessToken: string, refreshToken: string) => void;
+  clearAuth: () => void;
+}
 
 // -----------------------------
 //  Zustand Store
 // -----------------------------
-interface AuthState {
-  user: User | null;
-  accessToken: string | null;
-  isAuthenticated: boolean;
-  setAuth: (user: User, token: string) => void;
-  clearAuth: () => void;
-}
-
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   accessToken: null,
+  refreshToken: null,
   isAuthenticated: false,
 
-  setAuth: (user, token) =>
-    set({ user, accessToken: token, isAuthenticated: true }),
+  setAuth: (user, accessToken, refreshToken) =>
+    set({
+      user,
+      accessToken,
+      refreshToken,
+      isAuthenticated: true,
+    }),
 
   clearAuth: () =>
-    set({ user: null, accessToken: null, isAuthenticated: false }),
+    set({
+      user: null,
+      accessToken: null,
+      refreshToken: null,
+      isAuthenticated: false,
+    }),
 }));
 
 // -----------------------------
 //  Axios API Client
 // -----------------------------
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000", // NestJS backend
+  baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:3030/api/v1", // NestJS backend
   withCredentials: true, // send cookies (refreshToken)
 });
 
@@ -66,18 +87,21 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && !originalRequest._retry) {
       originalRequest._retry = true;
       try {
+        const { refreshToken, user, setAuth } = useAuthStore.getState();
+
+        if (!refreshToken) throw new Error("No refresh token available");
+
         const refreshRes = await axios.post(
           "/auth/refresh",
-          {},
+          { refreshToken },
           { baseURL: api.defaults.baseURL, withCredentials: true }
         );
 
-        const { accessToken } = refreshRes.data;
-        const { user, setAuth } = useAuthStore.getState();
+        const { accessToken: newToken } = refreshRes.data;
 
-        if (user) setAuth(user, accessToken);
+        if (user) setAuth(user, newToken, refreshToken);
 
-        originalRequest.headers.Authorization = `Bearer ${accessToken}`;
+        originalRequest.headers.Authorization = `Bearer ${newToken}`;
         return api(originalRequest);
       } catch {
         useAuthStore.getState().clearAuth();
@@ -93,13 +117,19 @@ api.interceptors.response.use(
 // -----------------------------
 export async function login(email: string, password: string) {
   const res = await api.post("/auth/login", { email, password });
-  const { user, accessToken } = res.data;
-  useAuthStore.getState().setAuth(user, accessToken);
+
+  const { user, accessToken, refreshToken } = res.data;
+
+  useAuthStore.getState().setAuth(user, accessToken, refreshToken);
   return res.data;
 }
 
 export async function logout() {
-  await api.post("/auth/logout");
+  try {
+    await api.post("/auth/logout");
+  } catch {
+    // ignore network errors on logout
+  }
   useAuthStore.getState().clearAuth();
   document.cookie = "accessToken=; Max-Age=0; path=/;";
 }
@@ -107,8 +137,15 @@ export async function logout() {
 export async function fetchMe() {
   try {
     const res = await api.get("/auth/me");
-    const token = useAuthStore.getState().accessToken;
-    if (token) useAuthStore.getState().setAuth(res.data, token);
+    const { user } = res.data;
+    const { accessToken, refreshToken } = useAuthStore.getState();
+
+    if (user && accessToken) {
+      if (refreshToken) {
+        useAuthStore.getState().setAuth(user, accessToken, refreshToken);
+      }
+    }
+
     return res.data;
   } catch {
     useAuthStore.getState().clearAuth();
