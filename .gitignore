@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# repomix
+repomix.config.json
+repomix-output.*
+.repomixignore
